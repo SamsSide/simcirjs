@@ -1,0 +1,478 @@
+<!doctype html>
+<html>
+  <head>
+    <meta http-equiv="Content-Type" content="text/html;charset=UTF-8" />
+    <script type="text/javascript" src="simcir.js"></script>
+    <link rel="stylesheet" type="text/css" href="simcir.css" />
+    <script type="text/javascript" src="simcir-basicset.js"></script>
+    <link rel="stylesheet" type="text/css" href="simcir-basicset.css" />
+    <script type="text/javascript" src="simcir-library.js"></script>
+    <style type="text/css">
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: Arial, sans-serif;
+        background-color: #f4f4f4;
+        color: #202020;
+      }
+      #simcir-controls {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 16px;
+        background-color: #303030;
+        color: #f1f1f1;
+      }
+      #simcir-controls button {
+        border: none;
+        padding: 8px 14px;
+        border-radius: 4px;
+        background-color: #4caf50;
+        color: #ffffff;
+        cursor: pointer;
+      }
+      #simcir-controls button:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      #simcir-controls select {
+        padding: 7px 10px;
+        border-radius: 4px;
+        border: none;
+        min-width: 180px;
+        background-color: #424242;
+        color: #ffffff;
+      }
+      #simcir-controls select:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      #deleteChipButton {
+        background-color: #e53935;
+      }
+      #deleteChipButton:disabled {
+        background-color: #8d2a26;
+      }
+      #chipStatus {
+        flex: 1;
+        font-size: 0.9em;
+        min-height: 1em;
+      }
+      #simcir-app {
+        margin: 12px;
+      }
+    </style>
+    <title></title>
+  </head>
+  <body>
+    <div id="simcir-controls">
+      <button id="saveChipButton" data-testid="save-chip">Save As Chip</button>
+      <select id="chipList" aria-label="Saved chips"></select>
+      <button id="deleteChipButton" data-testid="delete-chip">Delete Chip</button>
+      <span id="chipStatus"></span>
+    </div>
+    <div id="simcir-app" class="simcir">
+    {
+      "width":1600,
+      "height":800,
+      "showToolbox":true
+    }
+    </div>
+    <script type="text/javascript">
+(function() {
+  'use strict';
+
+  var STORAGE_KEY = 'simcir.customChips';
+  var PLACEHOLDER_SELECTOR = '#simcir-app';
+  var $ = simcir.$;
+  var savedChips = null;
+  var builtinTypeMap = null;
+  var statusElement = null;
+  var chipListElement = null;
+  var deleteButton = null;
+  var canPersist = (function() {
+    try {
+      var key = '__simcir_chip_test__';
+      window.localStorage.setItem(key, key);
+      window.localStorage.removeItem(key);
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }());
+
+  var loadSavedChips = function() {
+    if (savedChips !== null) {
+      return savedChips;
+    }
+    savedChips = {};
+    if (!canPersist) {
+      return savedChips;
+    }
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          savedChips = parsed;
+        }
+      }
+    } catch (err) {
+      savedChips = {};
+    }
+    return savedChips;
+  };
+
+  var persistChips = function() {
+    if (!canPersist) {
+      return;
+    }
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(savedChips));
+  };
+
+  var getSavedChipNames = function() {
+    var chips = loadSavedChips();
+    var names = [];
+    for (var name in chips) {
+      if (Object.prototype.hasOwnProperty.call(chips, name)) {
+        names.push(name);
+      }
+    }
+    names.sort();
+    return names;
+  };
+
+  var updateChipListUI = function(preferredSelection) {
+    if (!chipListElement) {
+      return;
+    }
+    var names = getSavedChipNames();
+    var desired = (typeof preferredSelection === 'string') ?
+        preferredSelection : chipListElement.value;
+    chipListElement.innerHTML = '';
+    var placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = names.length ?
+        'Select saved chip' : 'No saved chips';
+    chipListElement.appendChild(placeholder);
+    var matched = false;
+    for (var i = 0; i < names.length; i += 1) {
+      var name = names[i];
+      var option = document.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      if (!matched && name === desired) {
+        option.selected = true;
+        matched = true;
+      }
+      chipListElement.appendChild(option);
+    }
+    if (!matched) {
+      chipListElement.value = '';
+    }
+    chipListElement.disabled = names.length === 0;
+    if (deleteButton) {
+      deleteButton.disabled = names.length === 0;
+    }
+  };
+
+  var getPlaceholder = function() {
+    return $(PLACEHOLDER_SELECTOR);
+  };
+
+  var getWorkspace = function() {
+    var items = getPlaceholder().find('.simcir-workspace');
+    if (items.length > 0) {
+      return $(items[0]);
+    }
+    return $([]);
+  };
+
+  var registerChip = function(name, chipData) {
+    simcir.registerDevice(name, chipData, true);
+  };
+
+  var ensureBuiltinTypes = function() {
+    if (builtinTypeMap) {
+      return;
+    }
+    var $workspace = getWorkspace();
+    if (!$workspace.length) {
+      return;
+    }
+    var ctrl = simcir.controller($workspace);
+    if (!ctrl || typeof ctrl.data !== 'function') {
+      return;
+    }
+    var data = ctrl.data();
+    builtinTypeMap = {};
+    if (data.toolbox) {
+      for (var i = 0; i < data.toolbox.length; i += 1) {
+        builtinTypeMap[data.toolbox[i].type] = true;
+      }
+    }
+  };
+
+  var ensureChipsInToolbox = function() {
+    var chipNames = Object.keys(loadSavedChips());
+    if (chipNames.length === 0) {
+      return;
+    }
+    var $workspace = getWorkspace();
+    if (!$workspace.length) {
+      return;
+    }
+    var ctrl = simcir.controller($workspace);
+    if (!ctrl || typeof ctrl.data !== 'function') {
+      return;
+    }
+    var data = ctrl.data();
+    var existing = {};
+    for (var i = 0; i < data.toolbox.length; i += 1) {
+      existing[data.toolbox[i].type] = true;
+    }
+    var changed = false;
+    for (var j = 0; j < chipNames.length; j += 1) {
+      var name = chipNames[j];
+      if (!existing[name]) {
+        data.toolbox.push({type: name});
+        changed = true;
+      }
+    }
+    if (changed) {
+      simcir.setupSimcir(getPlaceholder(), data);
+    }
+  };
+
+  var pruneWorkspaceDataForChip = function(data, chipType) {
+    if (!data) {
+      return;
+    }
+    if (data.toolbox && data.toolbox.length) {
+      var newToolbox = [];
+      for (var i = 0; i < data.toolbox.length; i += 1) {
+        var def = data.toolbox[i];
+        if (!def || def.type !== chipType) {
+          newToolbox.push(def);
+        }
+      }
+      data.toolbox = newToolbox;
+    }
+    var removedIds = {};
+    if (data.devices && data.devices.length) {
+      var keptDevices = [];
+      for (var j = 0; j < data.devices.length; j += 1) {
+        var deviceDef = data.devices[j];
+        if (deviceDef.type === chipType) {
+          removedIds[deviceDef.id] = true;
+        } else {
+          keptDevices.push(deviceDef);
+        }
+      }
+      data.devices = keptDevices;
+    }
+    if (data.connectors && data.connectors.length) {
+      var keptConnectors = [];
+      for (var k = 0; k < data.connectors.length; k += 1) {
+        var conn = data.connectors[k];
+        var fromId = conn.from ? conn.from.split('.')[0] : '';
+        var toId = conn.to ? conn.to.split('.')[0] : '';
+        if (!removedIds[fromId] && !removedIds[toId]) {
+          keptConnectors.push(conn);
+        }
+      }
+      data.connectors = keptConnectors;
+    }
+  };
+
+  var setStatus = function(message, isError) {
+    if (!statusElement) {
+      statusElement = document.getElementById('chipStatus');
+    }
+    if (!statusElement) {
+      return;
+    }
+    statusElement.textContent = message || '';
+    statusElement.style.color = isError ? '#ffb3b3' : '#d6ffd8';
+  };
+
+  var sanitizeName = function(rawName) {
+    var trimmed = rawName.replace(/^\s+|\s+$/g, '');
+    if (!trimmed) {
+      return '';
+    }
+    var normalized = trimmed.replace(/\s+/g, '_').replace(/[^A-Za-z0-9_]/g, '');
+    return normalized;
+  };
+
+  var hasInOutDevices = function(data) {
+    var hasIn = false;
+    var hasOut = false;
+    for (var i = 0; i < data.devices.length; i += 1) {
+      if (data.devices[i].type === 'In') {
+        hasIn = true;
+      } else if (data.devices[i].type === 'Out') {
+        hasOut = true;
+      }
+      if (hasIn && hasOut) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  var refreshWorkspaceWith = function(data) {
+    simcir.setupSimcir(getPlaceholder(), data);
+    ensureChipsInToolbox();
+  };
+
+  $(function() {
+    loadSavedChips();
+    statusElement = document.getElementById('chipStatus');
+    var saveButton = document.getElementById('saveChipButton');
+    chipListElement = document.getElementById('chipList');
+    deleteButton = document.getElementById('deleteChipButton');
+    updateChipListUI();
+    if (chipListElement) {
+      chipListElement.addEventListener('change', function() {
+        setStatus('', false);
+      });
+    }
+
+    var waitForWorkspace = function() {
+      var $workspace = getWorkspace();
+      if ($workspace.length) {
+        ensureBuiltinTypes();
+        var chips = loadSavedChips();
+        for (var name in chips) {
+          if (Object.prototype.hasOwnProperty.call(chips, name)) {
+            registerChip(name, chips[name]);
+          }
+        }
+        ensureChipsInToolbox();
+        updateChipListUI();
+        if (canPersist) {
+          setStatus('Custom chip support ready.', false);
+        } else {
+          setStatus('Storage unavailable; chips last for this session.', true);
+        }
+      } else {
+        window.setTimeout(waitForWorkspace, 50);
+      }
+    };
+    waitForWorkspace();
+
+    if (saveButton) {
+      saveButton.addEventListener('click', function() {
+        var $workspace = getWorkspace();
+        if (!$workspace.length) {
+          setStatus('Workspace is not ready yet.', true);
+          return;
+        }
+        var ctrl = simcir.controller($workspace);
+        if (!ctrl || typeof ctrl.data !== 'function') {
+          setStatus('Unable to access workspace data.', true);
+          return;
+        }
+        var data = ctrl.data();
+        ensureBuiltinTypes();
+        var name = window.prompt('Enter a name for your chip:', '');
+        if (name == null) {
+          return;
+        }
+        var sanitized = sanitizeName(name);
+        if (!sanitized) {
+          setStatus('Choose a name with letters, numbers, or underscores.', true);
+          return;
+        }
+        if (builtinTypeMap && builtinTypeMap[sanitized] && !loadSavedChips()[sanitized]) {
+          setStatus('"' + sanitized + '" already exists as a built-in device.', true);
+          return;
+        }
+        if (!hasInOutDevices(data)) {
+          setStatus('Add at least one In and one Out device before saving.', true);
+          return;
+        }
+
+        var chipData = {
+          width: data.width,
+          height: data.height,
+          showToolbox: false,
+          editable: false,
+          toolbox: [],
+          devices: data.devices,
+          connectors: data.connectors
+        };
+
+        loadSavedChips()[sanitized] = chipData;
+        try {
+          persistChips();
+        } catch (err) {
+          setStatus('Saving failed: ' + err.message, true);
+          return;
+        }
+        registerChip(sanitized, chipData);
+
+        var toolboxEntryExists = false;
+        for (var i = 0; i < data.toolbox.length; i += 1) {
+          if (data.toolbox[i].type === sanitized) {
+            toolboxEntryExists = true;
+            break;
+          }
+        }
+        if (!toolboxEntryExists) {
+          data.toolbox.push({type: sanitized});
+        }
+        refreshWorkspaceWith(data);
+        setStatus('Saved "' + sanitized + '" and added it to your toolbox.', false);
+        updateChipListUI(sanitized);
+      });
+    }
+
+    if (deleteButton) {
+      deleteButton.addEventListener('click', function() {
+        if (!chipListElement) {
+          setStatus('No saved chips found.', true);
+          return;
+        }
+        var chipName = chipListElement.value;
+        if (!chipName) {
+          setStatus('Select a chip to delete first.', true);
+          return;
+        }
+        if (!window.confirm('Delete custom chip "' + chipName + '"?')) {
+          return;
+        }
+        var chips = loadSavedChips();
+        if (!Object.prototype.hasOwnProperty.call(chips, chipName)) {
+          setStatus('Could not locate "' + chipName + '".', true);
+          updateChipListUI();
+          return;
+        }
+        delete chips[chipName];
+        try {
+          persistChips();
+        } catch (err) {
+          setStatus('Delete failed: ' + err.message, true);
+          return;
+        }
+        var $workspace = getWorkspace();
+        if ($workspace.length) {
+          var ctrl = simcir.controller($workspace);
+          if (ctrl && typeof ctrl.data === 'function') {
+            var data = ctrl.data();
+            pruneWorkspaceDataForChip(data, chipName);
+            refreshWorkspaceWith(data);
+          }
+        }
+        updateChipListUI();
+        setStatus('Deleted "' + chipName + '" from saved chips.', false);
+      });
+    }
+  });
+}());
+    </script>
+  </body>
+</html>
